@@ -314,13 +314,21 @@ public sealed class RemoteClient : DLRWrapper
     var errorCompleted = new TaskCompletionSource<bool>(
         TaskCreationOptions.RunContinuationsAsynchronously);
 
+    using var progressTimeout = new LaunchProgressTimeout(timeout);
+    string? failureMessage = null;
+
     process.Exited += (_, _) => exited.TrySetResult(true);
     process.OutputDataReceived += (_, e) =>
     {
       if (e.Data is null)
         outputCompleted.TrySetResult(true);
       else if (LaunchProgressProtocol.TryRead(e.Data, out var update))
-        ReportLaunchProgress(progress, update!);
+      {
+        // Track progress before delivery so a blocked receiver still times out.
+        progressTimeout.Report(update!);
+        if (update!.Stage == LaunchStage.Failed) failureMessage = update.Message;
+        ReportLaunchProgress(progress, update);
+      }
       else if (!string.IsNullOrWhiteSpace(e.Data))
         Log.Debug("{Line}", e.Data);
     };
@@ -339,14 +347,14 @@ public sealed class RemoteClient : DLRWrapper
     process.BeginOutputReadLine();
     process.BeginErrorReadLine();
 
-    // Process exit and final output share one timeout on both Framework and modern .NET.
-    using var cts = new CancellationTokenSource(timeout);
+    // Bound process exit and final output by inactivity, including cached activation
+    // which reports no structured progress and retains a fixed timeout.
     try
     {
       await Task.WhenAll(exited.Task, outputCompleted.Task, errorCompleted.Task)
-        .WaitAsync(cts.Token);
+        .WaitAsync(progressTimeout.Token);
     }
-    catch (OperationCanceledException) when (cts.IsCancellationRequested)
+    catch (OperationCanceledException) when (progressTimeout.Token.IsCancellationRequested)
     {
       // Finish this operation before a caller retries cached activation.
       if (!process.HasExited)
@@ -358,13 +366,15 @@ public sealed class RemoteClient : DLRWrapper
       }
 
       throw new ExternalErrorException(
-        $"The process '{path}' timed out after {timeout.TotalSeconds:0} seconds.");
+        $"The process '{path}' timed out after {timeout.TotalSeconds:0} seconds " +
+        $"without forward progress. {progressTimeout.Details}");
     }
 
     if (process.ExitCode != 0)
     {
+      string details = string.IsNullOrWhiteSpace(failureMessage) ? string.Empty : $" {failureMessage}";
       throw new ExternalErrorException(
-        $"The process '{path}' exited with code {process.ExitCode}.");
+        $"The process '{path}' exited with code {process.ExitCode}.{details}");
     }
   }
 

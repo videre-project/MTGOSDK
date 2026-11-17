@@ -83,8 +83,7 @@ public static class Program
     catch (Exception ex)
     {
       WriteLine(standalone ? "MTGO startup failed." : "MTGO update failed.");
-      if (standalone)
-        WriteProgress(new LaunchProgress(LaunchStage.Failed, message: ex.Message));
+      WriteProgress(new LaunchProgress(LaunchStage.Failed, message: ex.Message));
       // Pipe the exception to STDERR.
       Console.Error.WriteLine(ex);
       return 1;
@@ -166,8 +165,16 @@ public static class Program
 
   private static void InstallOrUpdate(Uri manifestUri)
   {
+    using var timeout = new LaunchProgressTimeout(s_operationTimeout);
+
+    void ReportProgress(LaunchProgress progress)
+    {
+      timeout.Report(progress);
+      WriteProgress(progress);
+    }
+
     WriteLine($"Starting MTGO update check for {manifestUri.AbsoluteUri}.");
-    WriteProgress(new LaunchProgress(LaunchStage.CheckingForUpdates));
+    ReportProgress(new LaunchProgress(LaunchStage.CheckingForUpdates));
 
     ManifestRequestBuilder.Register(manifestUri.AbsoluteUri);
 
@@ -176,7 +183,7 @@ public static class Program
         manifestUri,
         launchInHostProcess: false);
     using var completed = new ManualResetEventSlim();
-    var progressReporter = new ProgressReporter();
+    var progressReporter = new ProgressReporter(ReportProgress);
 
     var failureLock = new object();
     Exception? failure = null;
@@ -206,7 +213,7 @@ public static class Program
       if (e.Error is null && !e.Cancelled)
       {
         WriteLine("MTGO update completed.");
-        WriteProgress(new LaunchProgress(LaunchStage.UpdateCompleted));
+        ReportProgress(new LaunchProgress(LaunchStage.UpdateCompleted));
       }
 
       SetFailure(GetFailure(
@@ -244,7 +251,7 @@ public static class Program
               e.SubscriptionIdentity, e.ApplicationIdentity.FullName))
         {
           WriteLine($"MTGO {e.Version} is already installed; skipping installation.");
-          WriteProgress(new LaunchProgress(
+          ReportProgress(new LaunchProgress(
               LaunchStage.CheckingForUpdates, version: e.Version.ToString()));
           completed.Set();
           return;
@@ -252,7 +259,7 @@ public static class Program
 
         // Verify and grant permissions specified in the application manifest.
         WriteLine("Verifying MTGO application requirements.");
-        WriteProgress(new LaunchProgress(
+        ReportProgress(new LaunchProgress(
             LaunchStage.VerifyingRequirements, version: e.Version.ToString()));
         hostingManager.AssertApplicationRequirements(true);
 
@@ -269,10 +276,16 @@ public static class Program
 
     hostingManager.GetManifestAsync();
 
-    if (!completed.Wait(s_operationTimeout))
+    try
+    {
+      completed.Wait(timeout.Token);
+    }
+    catch (OperationCanceledException) when (timeout.Token.IsCancellationRequested)
+    {
       throw new TimeoutException(
           $"Timed out after {s_operationTimeout.TotalMinutes:0} minutes " +
-          "waiting for the ClickOnce installation to complete.");
+          $"without ClickOnce installation progress. {timeout.Details}");
+    }
 
     Exception? finalFailure;
     lock (failureLock)
@@ -313,11 +326,14 @@ public static class Program
 
     private readonly object _lock = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly Action<LaunchProgress> _report;
     private DeploymentProgressState? _lastState;
     private int _lastPercentage = -1;
     private long _lastBytesDownloaded = -1;
     private long _lastTotalBytes = -1;
     private TimeSpan _lastEmittedAt;
+
+    public ProgressReporter(Action<LaunchProgress> report) => _report = report;
 
     public void Report(DownloadProgressChangedEventArgs progress)
     {
@@ -342,7 +358,7 @@ public static class Program
         _lastTotalBytes = progress.TotalBytesToDownload;
         _lastEmittedAt = now;
 
-        WriteProgress(new LaunchProgress(
+        _report(new LaunchProgress(
             progress.State == DeploymentProgressState.DownloadingApplicationFiles
               ? LaunchStage.Downloading : LaunchStage.CheckingForUpdates,
             progress.ProgressPercentage,

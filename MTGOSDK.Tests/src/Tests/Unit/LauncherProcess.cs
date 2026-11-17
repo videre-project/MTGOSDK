@@ -99,6 +99,85 @@ public class LauncherProcess
   }
 
   [Test]
+  public async Task Test_HelperTimeout_PreservesItsFailureDetails()
+  {
+    const string message = "Timed out without ClickOnce installation progress. " +
+      "Last progress: downloading application files; 12 of 100 bytes downloaded.";
+    string path = Path.Combine(_directory, "failure.json");
+    File.WriteAllText(path, $"{{\"stage\":6,\"message\":\"{message}\"}}\n", new UTF8Encoding(false));
+    string script = Path.Combine(_directory, "failure.cmd");
+    File.WriteAllText(script, $"@echo off\r\ntype \"{path}\"\r\nexit /b 1\r\n");
+    string arguments = OperatingSystem.IsWindows()
+      ? $"/d /c \"{script}\"" : $"-c \"cat '{path}'; exit 1\"";
+
+    await Assert.ThatAsync(() => Run(arguments),
+      Throws.TypeOf<ExternalErrorException>().With.Message.Contains(message));
+  }
+
+  [Test]
+  public async Task Test_AdvancingDownloadBytes_CanOutliveTheOriginalDeadline()
+  {
+    string script = Path.Combine(_directory, "download.cmd");
+    bool windows = OperatingSystem.IsWindows();
+    var commands = new StringBuilder(windows ? "@echo off\r\n" : "#!/bin/sh\n");
+    var reports = new TaskCompletionSource<bool>[6];
+    for (int step = 0; step < reports.Length; step++)
+    {
+      reports[step] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+      string gate = Path.Combine(_directory, $"continue-{step}");
+      string record = $"{{\"stage\":2,\"bytesDownloaded\":{step + 1},\"totalBytes\":100}}";
+      commands.Append(windows
+        ? $":wait{step}\r\nif not exist \"{gate}\" goto wait{step}\r\necho {record}\r\n"
+        : $"while [ ! -f '{gate}' ]; do sleep 0.01; done\nprintf '%s\\n' '{record}'\n");
+    }
+    File.WriteAllText(script, commands.ToString());
+    Task operation = Run(windows ? $"/d /c \"{script}\"" : $"\"{script}\"",
+      new Receiver(update => reports[(int)update.BytesDownloaded! - 1].TrySetResult(true)),
+      timeout: TimeSpan.FromSeconds(2));
+    var elapsed = Stopwatch.StartNew();
+
+    try
+    {
+      for (int step = 0; step < reports.Length; step++)
+      {
+        if (step > 0) await Task.Delay(600);
+        File.WriteAllText(Path.Combine(_directory, $"continue-{step}"), string.Empty);
+        await reports[step].Task.WaitAsync(TimeSpan.FromSeconds(5));
+      }
+
+      await operation.WaitAsync(TimeSpan.FromSeconds(5));
+      Assert.That(elapsed.Elapsed, Is.GreaterThan(TimeSpan.FromSeconds(2)),
+        "The helper must continue beyond its original deadline while bytes advance");
+    }
+    finally
+    {
+      // Release every gate if an assertion fails so the fixture cannot leave a helper running.
+      for (int step = 0; step < reports.Length; step++)
+        File.WriteAllText(Path.Combine(_directory, $"continue-{step}"), string.Empty);
+      try { await operation.WaitAsync(TimeSpan.FromSeconds(5)); }
+      catch (ExternalErrorException) { }
+    }
+  }
+
+  [Test]
+  public async Task Test_StalledDownload_ReportsItsStageAndByteCount()
+  {
+    string script = Path.Combine(_directory, "stalled.cmd");
+    const string record = "{\"stage\":2,\"bytesDownloaded\":12,\"totalBytes\":100}";
+    File.WriteAllText(script, OperatingSystem.IsWindows()
+      ? $"@echo off\r\necho {record}\r\n:wait\r\ngoto wait\r\n"
+      : $"#!/bin/sh\nprintf '%s\\n' '{record}'\nwhile :; do :; done\n");
+    string arguments = OperatingSystem.IsWindows() ? $"/d /c \"{script}\"" : $"\"{script}\"";
+
+    await Assert.ThatAsync(() => Run(arguments, timeout: TimeSpan.FromSeconds(1))
+      .WaitAsync(TimeSpan.FromSeconds(5)),
+      Throws.TypeOf<ExternalErrorException>()
+        .With.Message.Contains("without forward progress")
+        .And.Message.Contains("downloading application files")
+        .And.Message.Contains("12 of 100 bytes downloaded"));
+  }
+
+  [Test]
   public async Task Test_Timeout_AlsoBoundsFinalOutputDelivery()
   {
     using var release = new ManualResetEventSlim();

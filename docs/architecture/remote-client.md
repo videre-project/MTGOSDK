@@ -75,6 +75,8 @@ await RemoteClient.StartProcess(progress);
 
 Progress reports include a deployment version, download percentage and byte counts when available. An installation or update reports `UpdateCompleted` before `Started`; an up-to-date deployment proceeds to startup without that installation stage. Await `StartProcess` to handle failures that prevent MTGO from starting.
 
+Installation and updates time out after five minutes without forward progress. Advancing stages or downloaded byte counts extend that deadline; percentage changes count when byte counts are unavailable. Repeated status messages do not extend it. Timeout errors include the last reported stage and download byte counts when available.
+
 To receive progress while creating a `Client`, set `ClientOptions.LaunchProgress` and enable `CreateProcess`. For installation without starting MTGO, call `InstallOrUpdate(progress)`.
 
 Construct `Progress<LaunchProgress>` on the UI thread when callbacks need to update controls there. Handle exceptions inside asynchronous callbacks, since they do not propagate through the startup task. Exceptions thrown directly by a custom `IProgress<LaunchProgress>.Report` implementation are logged without interrupting startup.
