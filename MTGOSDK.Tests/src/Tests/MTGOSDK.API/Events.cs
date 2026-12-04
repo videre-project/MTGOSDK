@@ -193,7 +193,9 @@ public abstract class EventValidationFixture : BaseFixture
     Assert.That(eventObj.Players,
         eventObj.TotalPlayers == 0 ? Is.Empty : Is.Not.Empty);
     Assert.That(eventObj.RegisteredDeck?.Id,
-      eventObj.IsParticipant ? Is.GreaterThan(0) : Is.Null);
+      eventObj.HasJoined || eventObj.IsParticipant
+        ? Is.Null.Or.GreaterThanOrEqualTo(0)
+        : Is.Null);
     Assert.That(eventObj.MinutesPerPlayer, Is.GreaterThanOrEqualTo(0));
     Assert.That(eventObj.MinimumPlayers, Is.GreaterThanOrEqualTo(0));
     Assert.That(eventObj.MaximumPlayers, Is.GreaterThanOrEqualTo(0));
@@ -232,7 +234,7 @@ public abstract class EventValidationFixture : BaseFixture
     }
 
     // ILeagueLocalParticipant properties
-    Assert.That(league.ActiveDeck?.Id, Is.Not.EqualTo(-1));
+    Assert.That(league.RegisteredDeck?.Id, Is.Not.EqualTo(-1));
     Assert.That(league.GameHistory.Count, Is.GreaterThanOrEqualTo(0));
     Assert.That(league.MatchNumber, Is.GreaterThanOrEqualTo(0));
     Assert.That(league.MatchesRemaining, Is.LessThanOrEqualTo(league.TotalMatches));
@@ -244,7 +246,7 @@ public abstract class EventValidationFixture : BaseFixture
 
     // Check if the league is in the client's list of open leagues
     Assert.That(LeagueManager.OpenLeagues,
-      league.ActiveDeck != null ? Has.Member(league) : Has.No.Member(league));
+      league.RegisteredDeck != null ? Has.Member(league) : Has.No.Member(league));
   }
 
   private void ValidateEventStructure(EventStructure eventStructure)

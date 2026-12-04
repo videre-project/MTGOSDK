@@ -108,8 +108,17 @@ public sealed class League(dynamic league) : Event
   //
 
   /// <summary>
+  /// The user's registered deck for the league, falling back to MTGO's
+  /// server-side league deck when the join deck is unavailable.
+  /// </summary>
+  public override Deck? RegisteredDeck =>
+    base.RegisteredDeck ??
+    Try(() => Optional<Deck>(LeagueUser.ActiveDeck), fallback: null);
+
+  /// <summary>
   /// The user's chosen deck for the current league.
   /// </summary>
+  [Obsolete("Use RegisteredDeck instead.")]
   public Deck? ActiveDeck => Optional<Deck>(LeagueUser.ActiveDeck);
 
   /// <summary>

@@ -51,7 +51,7 @@ public abstract class Event : DLRWrapper<IPlayerEvent>
   /// <summary>
   /// The user's registered deck for the event.
   /// </summary>
-  public Deck? RegisteredDeck => Optional<Deck>(@base.DeckUsedToJoin);
+  public virtual Deck? RegisteredDeck => Optional<Deck>(@base.DeckUsedToJoin);
 
   /// <summary>
   /// The number of minutes each player has in each match.

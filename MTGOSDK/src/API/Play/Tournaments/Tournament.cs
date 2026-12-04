@@ -7,6 +7,7 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 
+using MTGOSDK.API.Collection;
 using MTGOSDK.API.Users;
 using MTGOSDK.Core.Logging;
 using MTGOSDK.Core.Reflection;
@@ -245,6 +246,14 @@ public sealed class Tournament(dynamic tournament) : Event
   public bool HasPlayoffs =>
     Try(() => Unbind(this).m_playoffs.Count > 0,
         () => this.EventStructure.HasPlayoffs) ?? false;
+
+  /// <summary>
+  /// The user's registered deck for the tournament, falling back to MTGO's
+  /// server-side tournament deck when the join deck is unavailable.
+  /// </summary>
+  public override Deck? RegisteredDeck =>
+    base.RegisteredDeck ??
+    Try(() => Optional<Deck>(Unbind(this).Deck), fallback: null);
 
   /// <summary>
   /// The user's current active match in the tournament round.
